@@ -56,6 +56,7 @@ target/
 │   ├── geoip.dat
 │   ├── geosite.dat
 │   └── LoyalsoldierSite.dat
+├── web/                          # 打过补丁的 Web UI，通过 --webdir 提供
 ├── ui/
 │   ├── config                    # 桌面入口定义
 │   └── images/icon_{64,256}.png
@@ -118,6 +119,7 @@ v2raya \
   --config "$TRIM_PKGVAR/data" \
   --v2ray-bin "$TRIM_APPDEST/server/v2raya_core" \
   --v2ray-assetsdir "$TRIM_APPDEST/assets" \
+  --webdir "$TRIM_APPDEST/web" \
   --log-file "$TRIM_PKGVAR/logs/v2raya.log" \
   --nftables-support off
 ```
@@ -132,6 +134,10 @@ v2raya \
   v2rayA 生成的 `priority dstnat - 1` 会被解析器拒绝；走 iptables 路径可产生等价规则。
 - **以 root 运行**。TUN 与透明代理需要 `CAP_NET_ADMIN` 和 `/dev/net/tun` 写权限，
   非 root 时内核会因权限不足直接退出。
+- **`--webdir "$TRIM_APPDEST/web"`**。上游 2.5.16 的内置前端未持久化当前选中的代理组
+  （`outboundName` 仅存于内存，刷新页面即重置回 `PROXY`）。本包以独立补丁
+  `patches/v2raya-persist-outbound-group.patch` 修复该问题，构建出静态前端并通过
+  `--webdir` 覆盖内置页面，不重新编译上游二进制。
 
 ---
 

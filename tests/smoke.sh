@@ -45,7 +45,7 @@ if ! require_impl; then
     exit $?
 fi
 
-for rel in app/server/v2raya app/server/v2raya_core app/assets/geoip.dat app/assets/geosite.dat; do
+for rel in app/server/v2raya app/server/v2raya_core app/assets/geoip.dat app/assets/geosite.dat app/web/index.html; do
     if [ ! -s "$ROOT_DIR/$rel" ]; then
         blocked "payload missing: $rel"
     fi
@@ -166,6 +166,7 @@ mkdir -p "$TRIM_APPDEST" "$TRIM_PKGVAR" "$TRIM_PKGETC" "$TRIM_PKGHOME" \
 # with mask::r-- which makes `cp -a` produce 640, non-executable copies.
 copy_tree "$ROOT_DIR/app/server" "$TRIM_APPDEST/server"
 copy_tree "$ROOT_DIR/app/assets" "$TRIM_APPDEST/assets"
+[ -d "$ROOT_DIR/app/web" ] && copy_tree "$ROOT_DIR/app/web" "$TRIM_APPDEST/web"
 [ -d "$ROOT_DIR/app/ui" ]  && copy_tree "$ROOT_DIR/app/ui"  "$TRIM_APPDEST/ui"
 [ -d "$ROOT_DIR/app/www" ] && copy_tree "$ROOT_DIR/app/www" "$TRIM_APPDEST/www"
 
@@ -278,6 +279,24 @@ if [ "$ui_code" = "200" ]; then
     pass "GET /app/v2raya/ -> HTTP 200 (UI served)"
 else
     fail "GET /app/v2raya/ -> HTTP $ui_code (expected 200)"
+fi
+
+# Verify --webdir actually serves the patched bundle (not the unpatched embedded UI).
+# Write to a file instead of piping into `grep -q` (pipefail + SIGPIPE on 1.3 MB JS).
+ui_html="$(curl -s -m 10 --unix-socket "$SOCK" http://localhost/app/v2raya/ 2>/dev/null)"
+bundle_rel="$(printf '%s' "$ui_html" | grep -oE 'static/index-[^"'"'"']+\.js' | head -1)"
+if [ -n "$bundle_rel" ]; then
+    bundle_file="$SCRATCH/served-bundle.js"
+    bundle_code="$(curl -s -m 10 -o "$bundle_file" -w '%{http_code}' --unix-socket "$SOCK" "http://localhost/app/v2raya/${bundle_rel}" 2>/dev/null)"
+    if [ "$bundle_code" = "200" ] \
+       && grep -q 'localStorage\.getItem("outboundName")' "$bundle_file" \
+       && grep -q 'localStorage\.setItem("outboundName"' "$bundle_file"; then
+        pass "served UI bundle (/app/v2raya/${bundle_rel}) carries outboundName persistence patch"
+    else
+        fail "served UI bundle (/app/v2raya/${bundle_rel}, HTTP $bundle_code) is missing outboundName persistence patch (embedded UI leaked?)"
+    fi
+else
+    fail "could not locate static/index-*.js reference in /app/v2raya/ HTML"
 fi
 
 # Sanity: the prefix must actually be required, i.e. the server is mounted at

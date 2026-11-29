@@ -420,5 +420,21 @@ for rel in app/assets/geoip.dat app/assets/geosite.dat app/assets/LoyalsoldierSi
         blocked "$rel not present yet"
     fi
 done
+if [ -f "$ROOT_DIR/patches/v2raya-persist-outbound-group.patch" ]; then
+    pass "patches/v2raya-persist-outbound-group.patch present"
+else
+    fail "patches/v2raya-persist-outbound-group.patch missing"
+fi
+if [ -f "$ROOT_DIR/app/web/index.html" ]; then
+    pass "app/web/index.html present"
+    if grep -rq 'localStorage\.getItem("outboundName")' "$ROOT_DIR/app/web/static"/index-*.js 2>/dev/null \
+       && grep -rq 'localStorage\.setItem("outboundName"' "$ROOT_DIR/app/web/static"/index-*.js 2>/dev/null; then
+        pass "app/web bundle carries outboundName persistence patch"
+    else
+        fail "app/web bundle missing outboundName persistence patch"
+    fi
+else
+    blocked "app/web/index.html not present yet (run scripts/fetch-payload.sh)"
+fi
 
 finish "lint"

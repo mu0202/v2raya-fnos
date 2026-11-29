@@ -14,8 +14,9 @@
 - **静态二进制** —— v2rayA 与内核静态链接打包，不依赖系统运行时
 - **生命周期完整** —— 安装 / 升级 / 卸载 / 设置向导，卸载可选择保留数据
 
-本仓库只做**飞牛平台适配**，不修改也不扩展 v2rayA 的功能。
-代理协议、路由、DNS、TUN、局域网访问等全部由 v2rayA 自身提供。
+本仓库定位为**飞牛平台适配**，代理协议、路由、DNS、TUN、局域网访问等全部由 v2rayA 自身提供。
+唯一对上游前端的补丁见 [patches/v2raya-persist-outbound-group.patch](patches/v2raya-persist-outbound-group.patch)，
+用于修复 Web UI 刷新页面后所选代理组重置回 `PROXY` 的 bug，并通过 `v2raya --webdir` 加载。
 
 ## 安装
 
@@ -39,11 +40,11 @@
 仓库不包含第三方二进制与规则库（约 108 MB），构建前先拉取：
 
 ```bash
-bash scripts/fetch-payload.sh   # 下载 v2raya / v2raya_core / geoip / geosite
+bash scripts/fetch-payload.sh   # 下载 v2raya / v2raya_core / geoip / geosite，并打补丁构建 app/web
 bash build.sh                   # 产出 dist/*.fpk
 ```
 
-需要 `fnpack`（飞牛官方打包工具）与 `python3`。
+需要 `fnpack`（飞牛官方打包工具）、`python3` 与 `node`/`npm`（用于构建打过补丁的 Web UI）。
 
 ## 测试
 
@@ -68,8 +69,10 @@ bash tests/run-all.sh           # 全部七个阶段
 ├── app/
 │   ├── server/          # v2raya + v2raya_core（构建时下载）
 │   ├── assets/          # geoip / geosite（构建时下载）
+│   ├── web/             # 打过补丁的 Web UI（构建时产出，通过 --webdir 加载）
 │   ├── ui/config        # 桌面入口（统一网关）
 │   └── www/             # 兜底说明页
+├── patches/             # 上游 Web UI 补丁（显式可审阅）
 ├── cmd/                 # 生命周期脚本
 ├── config/              # 权限与资源声明
 ├── wizard/              # 安装 / 设置 / 卸载向导

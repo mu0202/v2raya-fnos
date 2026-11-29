@@ -72,6 +72,7 @@ require_env TRIM_PKGVAR "${PKGVAR}"
 BIN="${APPDEST}/server/v2raya"
 CORE="${APPDEST}/server/v2raya_core"
 ASSETS="${APPDEST}/assets"
+WEBDIR="${APPDEST}/web"
 SOCK="${APPDEST}/app.sock"
 PIDFILE="${PKGVAR}/app.pid"
 DATADIR="${PKGVAR}/data"
@@ -234,6 +235,10 @@ do_start() {
             return 1
         fi
     done
+    if [ ! -f "${WEBDIR}/index.html" ]; then
+        fail "patched web UI missing: ${WEBDIR}/index.html"
+        return 1
+    fi
 
     mkdir -p "${DATADIR}" "${LOGDIR}" "${PKGETC}" 2>/dev/null || {
         fail "cannot create data directories under ${PKGVAR}"
@@ -276,6 +281,7 @@ do_start() {
             --config "${DATADIR}" \
             --v2ray-bin "${CORE}" \
             --v2ray-assetsdir "${ASSETS}" \
+            --webdir "${WEBDIR}" \
             --log-file "${LOGFILE}" \
             --log-max-days 3 \
             --log-level "${log_level}" \

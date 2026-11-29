@@ -134,13 +134,19 @@ APPWORK="$WORK/_app"
 mkdir -p "$APPWORK"
 tar -xzf "$APP_TGZ" -C "$APPWORK" 2>/dev/null
 
-for member in server/v2raya server/v2raya_core assets/geoip.dat assets/geosite.dat assets/LoyalsoldierSite.dat ui/config; do
+for member in server/v2raya server/v2raya_core assets/geoip.dat assets/geosite.dat assets/LoyalsoldierSite.dat ui/config web/index.html; do
     if [ -f "$APPWORK/$member" ]; then
         pass "app.tgz contains $member ($(human_size "$(stat -c '%s' "$APPWORK/$member")"))"
     else
         fail "app.tgz is missing $member"
     fi
 done
+if grep -rq 'localStorage\.getItem("outboundName")' "$APPWORK/web/static"/index-*.js 2>/dev/null \
+   && grep -rq 'localStorage\.setItem("outboundName"' "$APPWORK/web/static"/index-*.js 2>/dev/null; then
+    pass "app.tgz web bundle carries outboundName persistence patch"
+else
+    fail "app.tgz web bundle missing outboundName persistence patch"
+fi
 
 # Executable bits must survive packing, otherwise the app cannot start after
 # install (measured: fnpack preserves 755 for these files inside app.tgz).

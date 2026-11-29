@@ -7,14 +7,17 @@
 #   app/assets/LoyalsoldierSite.dat - same wire format as geosite.dat; v2rayA
 #                                     reads it for GFWList mode via
 #                                     `ext:LoyalsoldierSite.dat:gfw`
+#   app/web/                        - patched v2rayA Web UI built from upstream
+#                                     v${V2RAYA_VERSION} + patches/*.patch,
+#                                     served via `v2raya --webdir`
 #
-# These are deliberately NOT committed: they are ~108 MB of third-party
+# These are deliberately NOT committed: they are ~110 MB of third-party
 # artifacts that change with every upstream release.
 #
-# Usage:  bash scripts/fetch-payload.sh            # fetch what is missing
-#         bash scripts/fetch-payload.sh --force    # re-download everything
+# Usage:  bash scripts/fetch-payload.sh            # fetch/build what is missing
+#         bash scripts/fetch-payload.sh --force    # re-download & rebuild everything
 #
-# Requires: curl, and network access to github.com.
+# Requires: curl, git, node/npm, and network access to github.com.
 
 set -euo pipefail
 
@@ -26,6 +29,8 @@ FORCE=0
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SERVER="$ROOT/app/server"
 ASSETS="$ROOT/app/assets"
+WEB="$ROOT/app/web"
+PATCH_DIR="$ROOT/patches"
 mkdir -p "$SERVER" "$ASSETS"
 
 say()  { printf '\033[1m==>\033[0m %s\n' "$*"; }
@@ -35,7 +40,8 @@ die()  { printf '  \033[31m[fail]\033[0m %s\n' "$*" >&2; exit 1; }
 
 need=0
 for f in "$SERVER/v2raya" "$SERVER/v2raya_core" \
-         "$ASSETS/geoip.dat" "$ASSETS/geosite.dat" "$ASSETS/LoyalsoldierSite.dat"; do
+         "$ASSETS/geoip.dat" "$ASSETS/geosite.dat" "$ASSETS/LoyalsoldierSite.dat" \
+         "$WEB/index.html"; do
     [ "$FORCE" -eq 1 ] || [ ! -f "$f" ] && need=1
 done
 if [ "$need" -eq 0 ]; then
@@ -101,6 +107,69 @@ chmod 755 "$SERVER/v2raya" "$SERVER/v2raya_core"
 say "deriving assets/LoyalsoldierSite.dat from geosite.dat"
 cp -f "$ASSETS/geosite.dat" "$ASSETS/LoyalsoldierSite.dat"
 ok "assets/LoyalsoldierSite.dat (same geosite wire format)"
+
+build_web_ui() {
+    if [ "$FORCE" -eq 0 ] && [ -f "$WEB/index.html" ] \
+       && grep -rq 'localStorage\.setItem("outboundName"' "$WEB/static"/index-*.js 2>/dev/null; then
+        ok "app/web already present and patched"
+        return 0
+    fi
+
+    local node_bin=""
+    for cand in /var/apps/nodejs_v24/target/bin /var/apps/nodejs_v22/target/bin; do
+        if [ -x "$cand/node" ] && [ -x "$cand/npm" ]; then
+            node_bin="$cand"
+            break
+        fi
+    done
+    if [ -n "$node_bin" ]; then
+        export PATH="$node_bin:$PATH"
+    fi
+    command -v node >/dev/null 2>&1 || die "node is required to build patched app/web"
+    command -v npm  >/dev/null 2>&1 || die "npm is required to build patched app/web"
+    command -v git  >/dev/null 2>&1 || die "git is required to clone v2rayA GUI sources"
+
+    local work src
+    work="$(mktemp -d "${TMPDIR:-/tmp}/v2raya-gui-build.XXXXXXXX")"
+    src="$work/v2rayA"
+    trap 'rm -rf "$work"' RETURN
+
+    say "building patched v2rayA Web UI v${V2RAYA_VERSION} (node $(node -v))"
+    git clone -q --depth 1 --branch "v${V2RAYA_VERSION}" \
+        https://github.com/v2rayA/v2rayA.git "$src" \
+        || die "cannot clone v2rayA v${V2RAYA_VERSION}"
+
+    if [ -d "$PATCH_DIR" ]; then
+        local p
+        for p in "$PATCH_DIR"/*.patch; do
+            [ -f "$p" ] || continue
+            info "applying $(basename "$p")"
+            git -C "$src" apply --check "$p" || die "patch failed to apply cleanly: $p"
+            git -C "$src" apply "$p" || die "patch apply failed: $p"
+        done
+    fi
+
+    local npm_args=(--no-audit --no-fund --loglevel=error)
+    [ -n "${NPM_REGISTRY:-}" ] && npm_args+=("--registry=${NPM_REGISTRY}")
+
+    (
+        cd "$src/gui" || exit 1
+        npm install "${npm_args[@]}" || exit 1
+        npm run typecheck || exit 1
+        npm run test || exit 1
+        npm run build || exit 1
+    ) || die "v2rayA Web UI build failed"
+
+    [ -f "$src/web/index.html" ] || die "GUI build produced no web/index.html"
+    rm -rf "$WEB"
+    mkdir -p "$WEB"
+    cp -a "$src/web/." "$WEB/" || die "cannot copy built web UI into app/web"
+    grep -rq 'localStorage\.setItem("outboundName"' "$WEB/static"/index-*.js 2>/dev/null \
+        || die "patched outboundName persistence missing from built bundle"
+    ok "app/web ($(du -sh "$WEB" | cut -f1))"
+}
+
+build_web_ui
 
 say "verifying binaries run"
 "$SERVER/v2raya" --version 2>&1 | sed 's/^/  /'

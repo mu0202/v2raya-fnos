@@ -39,7 +39,7 @@ echo "=============================================================="
 
 section "0. preconditions"
 
-for rel in app/server/v2raya app/server/v2raya_core app/assets/geoip.dat; do
+for rel in app/server/v2raya app/server/v2raya_core app/assets/geoip.dat app/web/index.html; do
     [ -s "$ROOT_DIR/$rel" ] || blocked "payload missing: $rel"
 done
 command -v curl >/dev/null 2>&1 || blocked "curl not available"
@@ -80,10 +80,12 @@ register_dir "$SCRATCH"
 mkdir -p "$SCRATCH/target" "$SCRATCH/var/data" "$SCRATCH/var/logs"
 copy_tree "$ROOT_DIR/app/server" "$SCRATCH/target/server"
 copy_tree "$ROOT_DIR/app/assets" "$SCRATCH/target/assets"
+copy_tree "$ROOT_DIR/app/web"    "$SCRATCH/target/web"
 
 BIN="$SCRATCH/target/server/v2raya"
 CORE="$SCRATCH/target/server/v2raya_core"
 ASSETS="$SCRATCH/target/assets"
+WEBDIR="$SCRATCH/target/web"
 SOCK="$SCRATCH/target/app.sock"
 LOG="$SCRATCH/var/logs/v2raya.log"
 
@@ -99,6 +101,7 @@ info "pre-existing unrelated v2raya pid(s): ${BASELINE_PIDS:-none}"
     --config "$SCRATCH/var/data" \
     --v2ray-bin "$CORE" \
     --v2ray-assetsdir "$ASSETS" \
+    --webdir "$WEBDIR" \
     --log-file "$LOG" \
     --log-max-days 3 \
     --log-level info \
@@ -277,6 +280,26 @@ if [ "$ui_code" = "200" ]; then
     pass "GET /app/v2raya/ via gateway -> 200 (UI delivered through the gateway)"
 else
     fail "GET /app/v2raya/ via gateway -> $ui_code (expected 200)"
+fi
+
+gw_ui_html="$(curl -s -m 10 "http://127.0.0.1:$PORT/app/v2raya/" 2>/dev/null)"
+gw_bundle_rel="$(printf '%s' "$gw_ui_html" | grep -oE 'static/index-[^"'"'"']+\.js' | head -1)"
+if [ -n "$gw_bundle_rel" ]; then
+    gw_bundle_file="$SCRATCH/gw-bundle.js"
+    gw_bundle_code="$(curl -s -m 10 -o "$gw_bundle_file" -w '%{http_code}' "http://127.0.0.1:$PORT/app/v2raya/${gw_bundle_rel}" 2>/dev/null)"
+    if [ "$gw_bundle_code" = "200" ]; then
+        pass "GET /app/v2raya/${gw_bundle_rel} via gateway -> 200"
+    else
+        fail "GET /app/v2raya/${gw_bundle_rel} via gateway -> $gw_bundle_code (expected 200)"
+    fi
+    if grep -q 'localStorage\.getItem("outboundName")' "$gw_bundle_file" \
+       && grep -q 'localStorage\.setItem("outboundName"' "$gw_bundle_file"; then
+        pass "gateway delivers patched Web UI (outboundName persistence present)"
+    else
+        fail "gateway JS bundle missing outboundName persistence patch"
+    fi
+else
+    fail "gateway /app/v2raya/ HTML missing static/index-*.js reference"
 fi
 
 # The decisive regression check: the prefix must be part of the upstream path.

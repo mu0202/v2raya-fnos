@@ -1,0 +1,103 @@
+diff --git a/gui/src/components/OutboundMenu.vue b/gui/src/components/OutboundMenu.vue
+index 531faab..8e5e0be 100644
+--- a/gui/src/components/OutboundMenu.vue
++++ b/gui/src/components/OutboundMenu.vue
+@@ -83,7 +83,7 @@ async function remove(outbound: string) {
+         :active="outbound === store.outboundName"
+         :title="outbound.toUpperCase()"
+         @click="
+-          store.outboundName = outbound;
++          store.setOutboundName(outbound);
+           open = false;
+         "
+       >
+diff --git a/gui/src/stores/app.spec.ts b/gui/src/stores/app.spec.ts
+new file mode 100644
+index 0000000..48e7660
+--- /dev/null
++++ b/gui/src/stores/app.spec.ts
+@@ -0,0 +1,42 @@
++// @vitest-environment happy-dom
++import { beforeEach, describe, expect, test } from "vitest";
++import { createPinia, setActivePinia } from "pinia";
++import { useAppStore } from "./app";
++
++describe("useAppStore outboundName persistence", () => {
++  beforeEach(() => {
++    localStorage.clear();
++    setActivePinia(createPinia());
++  });
++
++  test("defaults to proxy when nothing is saved", () => {
++    expect(useAppStore().outboundName).toBe("proxy");
++  });
++
++  test("persists selection and restores it across store recreations", () => {
++    const store = useAppStore();
++    store.setOutboundName("魔戒");
++    expect(store.outboundName).toBe("魔戒");
++    expect(localStorage.getItem("outboundName")).toBe("魔戒");
++
++    // Simulate a page refresh with a fresh Pinia instance
++    setActivePinia(createPinia());
++    const reloaded = useAppStore();
++    expect(reloaded.outboundName).toBe("魔戒");
++
++    // Keeps the saved group once backend reports it still exists
++    reloaded.setOutbounds(["proxy", "一分", "魔戒"]);
++    expect(reloaded.outboundName).toBe("魔戒");
++    expect(localStorage.getItem("outboundName")).toBe("魔戒");
++  });
++
++  test("falls back to proxy and updates storage when saved group was deleted", () => {
++    localStorage.setItem("outboundName", "removed-group");
++    const store = useAppStore();
++    expect(store.outboundName).toBe("removed-group");
++
++    store.setOutbounds(["proxy", "一分"]);
++    expect(store.outboundName).toBe("proxy");
++    expect(localStorage.getItem("outboundName")).toBe("proxy");
++  });
++});
+diff --git a/gui/src/stores/app.ts b/gui/src/stores/app.ts
+index e5be77a..0afd594 100644
+--- a/gui/src/stores/app.ts
++++ b/gui/src/stores/app.ts
+@@ -43,7 +43,7 @@ export const useAppStore = defineStore("app", {
+     running: "checking" as Running,
+     networkPaused: false,
+     connectedServer: [] as Which[],
+-    outboundName: "proxy",
++    outboundName: localStorage.getItem("outboundName")?.trim() || "proxy",
+     outbounds: ["proxy"] as string[],
+     /** the last observatory frame of each outbound group: what the core sees of its members */
+     observatory: {} as Record<string, OutboundStatus[]>,
+@@ -98,10 +98,15 @@ export const useAppStore = defineStore("app", {
+       this.running = running;
+       this.networkPaused = networkPaused;
+     },
++    setOutboundName(outbound: string) {
++      const name = outbound.trim() || "proxy";
++      this.outboundName = name;
++      localStorage.setItem("outboundName", name);
++    },
+     setOutbounds(outbounds: unknown) {
+       this.outbounds = normalizeOutbounds(outbounds);
+       if (!this.outbounds.includes(this.outboundName))
+-        this.outboundName = "proxy";
++        this.setOutboundName("proxy");
+       // a deleted group's last frame would otherwise outlive it
+       for (const name of Object.keys(this.observatory))
+         if (!this.outbounds.includes(name)) delete this.observatory[name];
+diff --git a/gui/src/views/dashboard/model.spec.ts b/gui/src/views/dashboard/model.spec.ts
+index ae6e7e1..c4c2be0 100644
+--- a/gui/src/views/dashboard/model.spec.ts
++++ b/gui/src/views/dashboard/model.spec.ts
+@@ -96,6 +96,7 @@ const control = () =>
+     .find((b) => /Start|Stop/.test(b.text()))!;
+ 
+ beforeEach(() => {
++  localStorage.clear();
+   vi.clearAllMocks();
+   closeAllNotices();
+   closeAllDialogs();

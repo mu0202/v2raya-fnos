@@ -198,6 +198,16 @@ for a in geoip.dat geosite.dat LoyalsoldierSite.dat; do
     ok "app/assets/$a: $sz bytes"
 done
 
+# --- 1c2. patched Web UI present and carries outboundName persistence ---
+[ -f "$ROOT/app/web/index.html" ] || die "app/web/index.html is missing.
+      Run: bash scripts/fetch-payload.sh to build the patched Web UI."
+if ! grep -rq 'localStorage\.getItem("outboundName")' "$ROOT/app/web/static"/index-*.js 2>/dev/null \
+   || ! grep -rq 'localStorage\.setItem("outboundName"' "$ROOT/app/web/static"/index-*.js 2>/dev/null; then
+    die "app/web/static/index-*.js does not contain the outboundName persistence patch.
+      Rebuild with: bash scripts/fetch-payload.sh --force"
+fi
+ok "app/web: patched Web UI present (outboundName persistence verified)"
+
 # --- 1d. icons: exact dimensions and size cap ---
 check_icon() {
     local rel="$1" want="$2"
@@ -539,9 +549,20 @@ ok "staged manifest version=$MANIFEST_VERSION"
 # <appname>.fpk into the process working directory (measured: running it from
 # the repo root with -d<tmp> still dropped v2raya.fpk in the repo root).
 # So run it *inside* the temp dir and never in the repository.
-info "running: (cd $WORKDIR && fnpack build -d $PACK_SRC)"
+#
+# fnpack 1.3+ requires a developer certificate unless `--nosign` is passed.
+# Use the configured cert if present; otherwise pass `--nosign` automatically.
+PACK_ARGS=(build -d "$PACK_SRC")
+if "$FN_PACK_BIN" build --help 2>&1 | grep -q -- '--nosign'; then
+    if ! "$FN_PACK_BIN" cert status 2>&1 | grep -qi 'configured\|valid' \
+       || "$FN_PACK_BIN" cert status 2>&1 | grep -qi 'not configured'; then
+        PACK_ARGS+=(--nosign)
+        info "fnpack supports --nosign and no developer cert is configured; building unsigned"
+    fi
+fi
+info "running: (cd $WORKDIR && fnpack ${PACK_ARGS[*]})"
 set +e
-PACK_OUT="$(cd "$WORKDIR" && "$FN_PACK_BIN" build -d "$PACK_SRC" 2>&1)"
+PACK_OUT="$(cd "$WORKDIR" && "$FN_PACK_BIN" "${PACK_ARGS[@]}" 2>&1)"
 PACK_RC=$?
 set -e
 
@@ -612,11 +633,11 @@ tar -tzf "$VERIFY/app.tgz" >/dev/null 2>&1 \
 # under `set -o pipefail`: grep exits at the first match, tar takes SIGPIPE and
 # the pipeline reports failure even though the member is present.
 APP_TGZ_ENTRIES="$(tar -tzf "$VERIFY/app.tgz" 2>/dev/null || true)"
-for member in server/v2raya server/v2raya_core assets/geoip.dat assets/geosite.dat assets/LoyalsoldierSite.dat ui/config; do
+for member in server/v2raya server/v2raya_core assets/geoip.dat assets/geosite.dat assets/LoyalsoldierSite.dat ui/config web/index.html; do
     printf '%s\n' "$APP_TGZ_ENTRIES" | grep -qx -- "$member" \
         || die "app.tgz is missing $member."
 done
-ok "app.tgz carries server/{v2raya,v2raya_core}, assets/{geoip,geosite,LoyalsoldierSite}.dat, ui/config"
+ok "app.tgz carries server/{v2raya,v2raya_core}, assets/{geoip,geosite,LoyalsoldierSite}.dat, ui/config, web/index.html"
 
 # Exec bits inside app.tgz (a 644 v2raya binary cannot start after install).
 app_tgz_listing="$(tar -tvzf "$VERIFY/app.tgz" 2>/dev/null)"
