@@ -206,7 +206,11 @@ if ! grep -rq 'localStorage\.getItem("outboundName")' "$ROOT/app/web/static"/ind
     die "app/web/static/index-*.js does not contain the outboundName persistence patch.
       Rebuild with: bash scripts/fetch-payload.sh --force"
 fi
-ok "app/web: patched Web UI present (outboundName persistence verified)"
+if grep -rq 'url:"nodeLatency"' "$ROOT/app/web/static"/index-*.js 2>/dev/null; then
+    die "app/web/static/index-*.js calls /api/nodeLatency, which does not exist in the bundled v2raya 2.5.16 binary (40a3c139).
+      Rebuild with: rm -rf app/web && bash scripts/fetch-payload.sh"
+fi
+ok "app/web: patched Web UI present (outboundName persistence + backend route parity verified)"
 
 # --- 1d. icons: exact dimensions and size cap ---
 check_icon() {

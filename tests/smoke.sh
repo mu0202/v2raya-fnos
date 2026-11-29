@@ -295,6 +295,20 @@ if [ -n "$bundle_rel" ]; then
     else
         fail "served UI bundle (/app/v2raya/${bundle_rel}, HTTP $bundle_code) is missing outboundName persistence patch (embedded UI leaked?)"
     fi
+    # Guard against frontend/backend API drift (e.g. GUI calling /api/nodeLatency on a 40a3c139 binary).
+    if grep -q 'url:"nodeLatency"' "$bundle_file"; then
+        fail "served UI bundle calls /api/nodeLatency, which 404s on the bundled v2raya 2.5.16 binary"
+    else
+        pass "served UI bundle matches backend latency API (no stale /api/nodeLatency call)"
+    fi
+    for _ep in pingLatency httpLatency; do
+        _ep_code="$(http_code_unix "$SOCK" "/app/v2raya/api/${_ep}")"
+        if [ "$_ep_code" = "404" ] || [ "$_ep_code" = "000" ]; then
+            fail "GET /app/v2raya/api/${_ep} returned HTTP $_ep_code (route missing)"
+        else
+            pass "GET /app/v2raya/api/${_ep} route exists (HTTP $_ep_code)"
+        fi
+    done
 else
     fail "could not locate static/index-*.js reference in /app/v2raya/ HTML"
 fi

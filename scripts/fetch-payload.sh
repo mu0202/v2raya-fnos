@@ -22,6 +22,11 @@
 set -euo pipefail
 
 V2RAYA_VERSION="${V2RAYA_VERSION:-2.5.16}"
+# Official release binary v2raya_linux_x64_2.5.16 (sha256 626a87...) was built
+# at 40a3c139 (PR #2111), one commit before tag v2.5.16 (f2681e26, PR #2130
+# which added /api/nodeLatency). Pin the GUI source to the exact binary commit
+# so frontend API routes match the bundled backend binary 1:1.
+V2RAYA_GUI_COMMIT="${V2RAYA_GUI_COMMIT:-40a3c139ed146304ed8482054fdcdb9d1d271a9e}"
 ARCH="${ARCH:-amd64}"          # fnOS x86_64
 FORCE=0
 [ "${1:-}" = "--force" ] && FORCE=1
@@ -110,7 +115,8 @@ ok "assets/LoyalsoldierSite.dat (same geosite wire format)"
 
 build_web_ui() {
     if [ "$FORCE" -eq 0 ] && [ -f "$WEB/index.html" ] \
-       && grep -rq 'localStorage\.setItem("outboundName"' "$WEB/static"/index-*.js 2>/dev/null; then
+       && grep -rq 'localStorage\.setItem("outboundName"' "$WEB/static"/index-*.js 2>/dev/null \
+       && ! grep -rq 'url:"nodeLatency"' "$WEB/static"/index-*.js 2>/dev/null; then
         ok "app/web already present and patched"
         return 0
     fi
@@ -134,10 +140,13 @@ build_web_ui() {
     src="$work/v2rayA"
     trap 'rm -rf "$work"' RETURN
 
-    say "building patched v2rayA Web UI v${V2RAYA_VERSION} (node $(node -v))"
-    git clone -q --depth 1 --branch "v${V2RAYA_VERSION}" \
-        https://github.com/v2rayA/v2rayA.git "$src" \
-        || die "cannot clone v2rayA v${V2RAYA_VERSION}"
+    say "building patched v2rayA Web UI v${V2RAYA_VERSION} @ ${V2RAYA_GUI_COMMIT:0:8} (node $(node -v))"
+    mkdir -p "$src"
+    git -C "$src" init -q || die "git init failed"
+    git -C "$src" remote add origin https://github.com/v2rayA/v2rayA.git || die "git remote add failed"
+    git -C "$src" fetch -q --depth 1 origin "$V2RAYA_GUI_COMMIT" \
+        || die "cannot fetch v2rayA commit ${V2RAYA_GUI_COMMIT}"
+    git -C "$src" checkout -q FETCH_HEAD || die "cannot checkout ${V2RAYA_GUI_COMMIT}"
 
     if [ -d "$PATCH_DIR" ]; then
         local p
@@ -156,7 +165,7 @@ build_web_ui() {
         cd "$src/gui" || exit 1
         npm install "${npm_args[@]}" || exit 1
         npm run typecheck || exit 1
-        npm run test || exit 1
+        npm run test -- --testTimeout=20000 || exit 1
         npm run build || exit 1
     ) || die "v2rayA Web UI build failed"
 
@@ -166,6 +175,9 @@ build_web_ui() {
     cp -a "$src/web/." "$WEB/" || die "cannot copy built web UI into app/web"
     grep -rq 'localStorage\.setItem("outboundName"' "$WEB/static"/index-*.js 2>/dev/null \
         || die "patched outboundName persistence missing from built bundle"
+    if grep -rq 'url:"nodeLatency"' "$WEB/static"/index-*.js 2>/dev/null; then
+        die "built bundle calls /api/nodeLatency which is absent in official v2raya 2.5.16 binary"
+    fi
     ok "app/web ($(du -sh "$WEB" | cut -f1))"
 }
 

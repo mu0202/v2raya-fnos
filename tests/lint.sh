@@ -433,6 +433,11 @@ if [ -f "$ROOT_DIR/app/web/index.html" ]; then
     else
         fail "app/web bundle missing outboundName persistence patch"
     fi
+    if grep -rq 'url:"nodeLatency"' "$ROOT_DIR/app/web/static"/index-*.js 2>/dev/null; then
+        fail "app/web bundle calls /api/nodeLatency (absent in bundled 2.5.16 binary)"
+    else
+        pass "app/web bundle matches backend latency API (no stale /api/nodeLatency)"
+    fi
 else
     blocked "app/web/index.html not present yet (run scripts/fetch-payload.sh)"
 fi
