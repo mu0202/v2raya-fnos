@@ -160,14 +160,24 @@ for b in server/v2raya server/v2raya_core; do
     fi
 done
 
-# The binaries must be intact, not truncated.
-if [ -f "$APPWORK/server/v2raya" ] && [ -x "$APPWORK/server/v2raya" ]; then
-    v="$("$APPWORK/server/v2raya" --version 2>&1 | head -1)"
-    case "$v" in
-        2.*) pass "packed server/v2raya runs and reports $v" ;;
-        *)   fail "packed server/v2raya --version printed '$v'" ;;
-    esac
-fi
+# The binaries must be intact, not truncated, and match the declared platform.
+elf_platform() {
+    python3 - "$1" <<'PY' 2>/dev/null || echo "unknown"
+import struct, sys
+with open(sys.argv[1], "rb") as fh:
+    head = fh.read(20)
+if len(head) < 20 or head[:4] != b"\x7fELF" or head[4] != 2 or head[5] != 1:
+    print("unknown")
+    sys.exit(0)
+machine = struct.unpack("<H", head[18:20])[0]
+print({62: "x86", 183: "arm"}.get(machine, f"elf-{machine}"))
+PY
+}
+case "$(uname -m)" in
+    x86_64|amd64)  HOST_PLATFORM="x86" ;;
+    aarch64|arm64) HOST_PLATFORM="arm" ;;
+    *)             HOST_PLATFORM="x86" ;;
+esac
 
 # Geo assets must be full-size, otherwise first start would try to download.
 for a in assets/geoip.dat assets/geosite.dat assets/LoyalsoldierSite.dat; do
@@ -190,7 +200,7 @@ MAN="$WORK/manifest"
 if [ ! -f "$MAN" ]; then
     fail "manifest missing from the fpk"
 else
-    get_key() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$MAN" | head -1; }
+    get_key() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$MAN" | head -1 | tr -d '\r' | sed 's/[[:space:]]*$//'; }
 
     appname="$(get_key appname)"
     platform="$(get_key platform)"
@@ -200,9 +210,39 @@ else
     [ "$appname" = "v2raya" ] \
         && pass "fpk manifest appname == v2raya" \
         || fail "fpk manifest appname is '$appname' (expected v2raya)"
-    [ "$platform" = "x86" ] \
-        && pass "fpk manifest platform == x86" \
-        || fail "fpk manifest platform is '$platform' (expected x86)"
+    case "$platform" in
+        x86|arm)
+            pass "fpk manifest platform == $platform" ;;
+        *)
+            fail "fpk manifest platform is '$platform' (expected x86 or arm)" ;;
+    esac
+
+    for b in server/v2raya server/v2raya_core; do
+        if [ -f "$APPWORK/$b" ]; then
+            got_elf="$(elf_platform "$APPWORK/$b")"
+            if [ "$got_elf" = "$platform" ]; then
+                pass "packed $b ELF64 architecture matches platform ($got_elf)"
+            else
+                fail "packed $b ELF64 architecture is '$got_elf' (expected '$platform')"
+            fi
+        fi
+    done
+
+    if [ -f "$APPWORK/server/v2raya" ] && [ -x "$APPWORK/server/v2raya" ]; then
+        if [ "$platform" = "$HOST_PLATFORM" ]; then
+            v="$("$APPWORK/server/v2raya" --version 2>&1 | head -1)"
+            case "$v" in
+                2.*) pass "packed server/v2raya runs and reports $v" ;;
+                *)   fail "packed server/v2raya --version printed '$v'" ;;
+            esac
+        else
+            if grep -aq 'pingLatency' "$APPWORK/server/v2raya" && grep -aq 'httpLatency' "$APPWORK/server/v2raya"; then
+                pass "packed cross-arch ($platform) server/v2raya exposes pingLatency/httpLatency routes"
+            else
+                fail "packed cross-arch ($platform) server/v2raya missing expected latency routes"
+            fi
+        fi
+    fi
 
     if [ -n "$version" ]; then
         pass "fpk manifest version == $version"
@@ -227,12 +267,12 @@ else
     # The .fpk name must match the declared version + platform.
     base="$(basename "$FPK")"
     case "$base" in
-        "v2raya_${version}_x86.fpk")
+        "v2raya_${version}_${platform}.fpk")
             pass "artefact filename matches version and platform: $base" ;;
         *)
-            info "artefact filename '$base' does not follow v2raya_<version>_x86.fpk"
+            info "artefact filename '$base' does not follow v2raya_${version}_${platform}.fpk"
             case "$base" in
-                v2raya_*_x86.fpk) info "  (it does follow the v2raya_<version>_x86.fpk shape)" ;;
+                v2raya_*_"${platform}".fpk) info "  (it does follow the v2raya_<version>_${platform}.fpk shape)" ;;
             esac ;;
     esac
 fi
@@ -292,5 +332,31 @@ for name in main install_init install_callback upgrade_init upgrade_callback \
         fail "fpk is missing cmd/$name"
     fi
 done
+
+# Verify packed cmd/install_init enforces the declared platform (accepts matching
+# TRIM_SYS_ARCH, rejects mismatched architecture).
+if [ -x "$WORK/cmd/install_init" ] && [ -n "${platform:-}" ]; then
+    if [ "$platform" = "x86" ]; then
+        good_arches=(x86_64 amd64 x86)
+        bad_arches=(arm64 aarch64 arm)
+    else
+        good_arches=(arm64 aarch64 arm)
+        bad_arches=(x86_64 amd64 armv7l)
+    fi
+    for a in "${good_arches[@]}"; do
+        if TRIM_SYS_ARCH="$a" TRIM_SYS_VERSION="1.2.1102" bash "$WORK/cmd/install_init" >/dev/null 2>&1; then
+            pass "fpk cmd/install_init accepts TRIM_SYS_ARCH=$a for platform=$platform"
+        else
+            fail "fpk cmd/install_init rejected valid TRIM_SYS_ARCH=$a for platform=$platform"
+        fi
+    done
+    for a in "${bad_arches[@]}"; do
+        if TRIM_SYS_ARCH="$a" TRIM_SYS_VERSION="1.2.1102" bash "$WORK/cmd/install_init" >/dev/null 2>&1; then
+            fail "fpk cmd/install_init wrongly accepted mismatched TRIM_SYS_ARCH=$a for platform=$platform"
+        else
+            pass "fpk cmd/install_init rejects mismatched TRIM_SYS_ARCH=$a for platform=$platform"
+        fi
+    done
+fi
 
 finish "fpk-structure"

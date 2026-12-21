@@ -4,8 +4,23 @@
 set -u
 
 TEMP_LOG="${TRIM_TEMP_LOGFILE:-}"
-ARCH="${TRIM_SYS_ARCH:-}"
+ARCH_RAW="${TRIM_SYS_ARCH:-}"
+ARCH="$(printf '%s' "${ARCH_RAW}" | tr '[:upper:]' '[:lower:]')"
 OS_VER="${TRIM_SYS_VERSION:-}"
+
+# Target fnOS platform for this package (x86 | arm). build.sh stamps this in the
+# staged copy and also writes `platform = <target>` into manifest.
+PACKAGE_PLATFORM="x86"
+
+# Cross-check ../manifest when present beside cmd/ so repacks always stay in sync.
+SCRIPT_DIR="$(cd "$(dirname "${0}")" 2>/dev/null && pwd || dirname "${0}")"
+MANIFEST_FILE="${SCRIPT_DIR}/../manifest"
+if [ -r "${MANIFEST_FILE}" ]; then
+    manifest_platform="$(sed -n 's/^[[:space:]]*platform[[:space:]]*=[[:space:]]*//p' "${MANIFEST_FILE}" 2>/dev/null | head -n 1 | tr -d '\r' | sed 's/[[:space:]]*$//')"
+    case "${manifest_platform}" in
+        x86|arm) PACKAGE_PLATFORM="${manifest_platform}" ;;
+    esac
+fi
 
 fail() {
     if [ -n "${TEMP_LOG}" ]; then
@@ -15,14 +30,31 @@ fail() {
     exit 1
 }
 
-case "${ARCH}" in
-    x86_64|amd64|x86)
+if [ -z "${ARCH}" ]; then
+    fail "cannot determine system architecture (TRIM_SYS_ARCH is empty)"
+fi
+
+case "${PACKAGE_PLATFORM}" in
+    x86)
+        case "${ARCH}" in
+            x86_64|amd64|x86)
+                ;;
+            *)
+                fail "unsupported architecture: ${ARCH_RAW} (this package is x86_64 only)"
+                ;;
+        esac
         ;;
-    "")
-        fail "cannot determine system architecture (TRIM_SYS_ARCH is empty)"
+    arm)
+        case "${ARCH}" in
+            arm64|aarch64|arm)
+                ;;
+            *)
+                fail "unsupported architecture: ${ARCH_RAW} (this package is arm64 only)"
+                ;;
+        esac
         ;;
     *)
-        fail "unsupported architecture: ${ARCH} (this package is x86_64 only)"
+        fail "unsupported package platform: ${PACKAGE_PLATFORM}"
         ;;
 esac
 

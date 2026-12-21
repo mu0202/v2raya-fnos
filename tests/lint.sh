@@ -181,9 +181,12 @@ PY
         [ "${MV[appname]:-}" = "v2raya" ] \
             && pass "manifest appname == v2raya" \
             || fail "manifest appname must be 'v2raya', got '${MV[appname]:-}'"
-        [ "${MV[platform]:-}" = "x86" ] \
-            && pass "manifest platform == x86" \
-            || fail "manifest platform must be 'x86', got '${MV[platform]:-}'"
+        case "${MV[platform]:-}" in
+            x86|arm)
+                pass "manifest platform is valid fnOS target: ${MV[platform]}" ;;
+            *)
+                fail "manifest platform must be 'x86' or 'arm', got '${MV[platform]:-}'" ;;
+        esac
         [ "${MV[source]:-}" = "thirdparty" ] \
             && pass "manifest source == thirdparty" \
             || fail "manifest source must be 'thirdparty', got '${MV[source]:-}'"

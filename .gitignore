@@ -4,6 +4,7 @@
 # which licence/commit they came from.
 app/server/v2raya
 app/server/v2raya_core
+payload/
 
 # --- Vendored geo/rule data (large, upstream-published, regenerated) ----------
 app/assets/*.dat

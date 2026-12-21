@@ -20,11 +20,13 @@
 
 ## 安装
 
-1. 从 [Releases](https://github.com/mu0202/v2raya-fnos/releases/latest) 下载 `v2raya_<version>_x86.fpk`
+1. 从 [Releases](https://github.com/mu0202/v2raya-fnos/releases/latest) 按设备架构下载对应安装包：
+   - x86_64 设备：`v2raya_<version>_x86.fpk`
+   - ARM64 设备：`v2raya_<version>_arm.fpk`
 2. 飞牛 **应用中心 → 手动安装**，选择该文件
 3. 首次打开时在页面内创建管理员账户
 
-支持 x86_64，要求 fnOS ≥ 1.1.3100。
+支持 x86_64 与 ARM64，要求 fnOS ≥ 1.1.3100。
 
 ## 使用
 
@@ -40,8 +42,10 @@
 仓库不包含第三方二进制与规则库（约 108 MB），构建前先拉取：
 
 ```bash
-bash scripts/fetch-payload.sh   # 下载 v2raya / v2raya_core / geoip / geosite，并打补丁构建 app/web
-bash build.sh                   # 产出 dist/*.fpk
+bash scripts/fetch-payload.sh                  # 拉取当前宿主架构（x86 或 arm）+ 规则库 + 构建 app/web
+bash scripts/fetch-payload.sh --platform arm   # 拉取 ARM64 二进制（也支持 --platform all 同时拉取 x86 + arm）
+bash build.sh                                  # 产出当前宿主架构的 dist/v2raya_<ver>_<platform>.fpk
+bash build.sh --platform arm                   # 产出 dist/v2raya_<ver>_arm.fpk（--platform all 同时打双架构包）
 ```
 
 需要 `fnpack`（飞牛官方打包工具）、`python3` 与 `node`/`npm`（用于构建打过补丁的 Web UI）。

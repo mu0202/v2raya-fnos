@@ -4,7 +4,7 @@
 #
 # See docs/ARCHITECTURE.md for the packaging design.
 #
-# Produces: dist/v2raya_<version>_x86.fpk
+# Produces: dist/v2raya_<version>_<platform>.fpk  (platform: x86 | arm)
 #
 # Properties this script guarantees:
 #   * fails loudly and early, with an actionable message, before packing
@@ -15,7 +15,7 @@
 #     its exit code (fnpack 1.2.4 exits 0 even when packing FAILS — measured)
 #
 # Usage:
-#   bash build.sh [--help] [--version-suffix N] [--keep]
+#   bash build.sh [--help] [--platform x86|arm|all] [--version-suffix N] [--keep]
 # ===========================================================================
 
 set -euo pipefail
@@ -31,8 +31,26 @@ while [ -L "$SELF" ]; do
 done
 ROOT="$(cd -P "$(dirname "$SELF")" && pwd)"
 
+normalize_platform() {
+    case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in
+        x86|x86_64|amd64|x64) echo "x86" ;;
+        arm|arm64|aarch64)    echo "arm" ;;
+        all)                  echo "all" ;;
+        *)                    return 1 ;;
+    esac
+}
+
+detect_host_platform() {
+    case "$(uname -m)" in
+        x86_64|amd64)  echo "x86" ;;
+        aarch64|arm64) echo "arm" ;;
+        *)             echo "x86" ;;
+    esac
+}
+
 APPNAME="v2raya"
-PLATFORM="x86"
+HOST_PLATFORM="$(detect_host_platform)"
+RAW_PLATFORM="${PLATFORM:-$HOST_PLATFORM}"
 FN_PACK_BIN="${FN_PACK_BIN:-/usr/local/bin/fnpack}"
 DIST_DIR="$ROOT/dist"
 
@@ -41,6 +59,8 @@ ICON_MAX_BYTES=$((1024 * 1024))
 # Geo assets are looked up on first start; a truncated file makes v2rayA try to
 # download (contract §1.1), so refuse anything implausibly small.
 GEO_MIN_BYTES=$((1024 * 1024))
+# Upstream v2raya / v2raya_core binaries are ~27-36 MiB each.
+BIN_MIN_BYTES=$((15 * 1024 * 1024))
 
 VERBOSE=0
 KEEP_WORK=0
@@ -53,22 +73,25 @@ ok()   { printf '  [ ok ] %s\n' "$*"; }
 
 die() {
     printf '\nBUILD FAILED: %s\n' "$*" >&2
-    printf '      (no artifact was produced; previous artifacts were already removed)\n' >&2
+    printf '      (no artifact was produced; previous artifacts for this platform were already removed)\n' >&2
     exit 1
 }
 
 usage() {
     cat <<USAGE
-Pack the v2rayA fnOS application into dist/${APPNAME}_<version>_${PLATFORM}.fpk
+Pack the v2rayA fnOS application into dist/${APPNAME}_<version>_<platform>.fpk
 
 Options:
   -h, --help              show this help
+      --platform <p>      target fnOS platform: x86 (x86_64), arm (arm64), or all
+                          (default: host platform, currently ${HOST_PLATFORM})
       --version-suffix N  override the trailing fpk revision in the artifact
-                          name and embedded manifest version (e.g. 3 -> 2.5.16.3)
+                          name and embedded manifest version (e.g. 3 -> 2.5.16-3)
       --keep              keep the temporary fnpack work directory for debugging
   -v, --verbose           echo every executed check
 
 Environment:
+  PLATFORM                default target platform (x86 | arm | all)
   FN_PACK_BIN             path to fnpack (default: /usr/local/bin/fnpack)
 
 Exit: 0 success, 1 any check or packing failure.
@@ -80,12 +103,40 @@ while [ $# -gt 0 ]; do
         -h|--help)          usage; exit 0 ;;
         -v|--verbose)       VERBOSE=1 ;;
         --keep)             KEEP_WORK=1 ;;
+        --platform)         shift; RAW_PLATFORM="${1:-}" ;;
+        --platform=*)       RAW_PLATFORM="${1#*=}" ;;
         --version-suffix)   shift; VERSION_SUFFIX="${1:-}" ;;
         --version-suffix=*) VERSION_SUFFIX="${1#*=}" ;;
         *) die "unknown argument: $1 (try --help)" ;;
     esac
     shift
 done
+
+PLATFORM="$(normalize_platform "$RAW_PLATFORM")" \
+    || die "unsupported platform '$RAW_PLATFORM' (expected x86, arm, or all)"
+
+if [ "$PLATFORM" = "all" ]; then
+    extra_args=()
+    [ "$VERBOSE" -eq 1 ] && extra_args+=(-v)
+    [ "$KEEP_WORK" -eq 1 ] && extra_args+=(--keep)
+    [ -n "$VERSION_SUFFIX" ] && extra_args+=(--version-suffix "$VERSION_SUFFIX")
+    bash "$SELF" --platform x86 "${extra_args[@]}"
+    bash "$SELF" --platform arm "${extra_args[@]}"
+    exit 0
+fi
+
+elf_platform() {
+    python3 - "$1" <<'PY' 2>/dev/null || echo "unknown"
+import struct, sys
+with open(sys.argv[1], "rb") as fh:
+    head = fh.read(20)
+if len(head) < 20 or head[:4] != b"\x7fELF" or head[4] != 2 or head[5] != 1:
+    print("unknown")
+    sys.exit(0)
+machine = struct.unpack("<H", head[18:20])[0]
+print({62: "x86", 183: "arm"}.get(machine, f"elf-{machine}"))
+PY
+}
 
 # ---------------------------------------------------------------------------
 # Track what this run produced so the summary is always truthful.
@@ -112,6 +163,7 @@ trap cleanup EXIT
 say "=============================================================="
 say " v2rayA / fnOS package build"
 say " project : $ROOT"
+say " target  : $PLATFORM (host: $HOST_PLATFORM)"
 say " user    : $(id -un) (uid $(id -u))"
 say " host    : $(uname -m) / $(uname -s)"
 say " time    : $(date -Is)"
@@ -120,12 +172,13 @@ say "=============================================================="
 cd "$ROOT" || die "cannot cd to project root: $ROOT"
 
 # ---------------------------------------------------------------------------
-# 0. Remove any stale artifact FIRST.
+# 0. Remove any stale artifact for THIS platform FIRST.
 #
 # Rationale: if a later check fails, the operator must not find an old .fpk in
-# dist/ and assume the current source built successfully.
+# dist/ and assume the current source built successfully. Keep artifacts built
+# for other platforms intact so dist/ can hold x86 and arm side by side.
 # ---------------------------------------------------------------------------
-step "0. clean previous artifacts"
+step "0. clean previous artifacts ($PLATFORM)"
 if [ -d "$DIST_DIR" ]; then
     removed=0
     while IFS= read -r f; do
@@ -133,8 +186,8 @@ if [ -d "$DIST_DIR" ]; then
         rm -f -- "$f"
         info "removed stale $(basename "$f")"
         removed=$((removed + 1))
-    done < <(find "$DIST_DIR" -maxdepth 1 -name '*.fpk' -type f 2>/dev/null)
-    [ "$removed" -eq 0 ] && info "no stale artifacts in dist/"
+    done < <(find "$DIST_DIR" -maxdepth 1 -name "${APPNAME}_*_${PLATFORM}.fpk" -type f 2>/dev/null)
+    [ "$removed" -eq 0 ] && info "no stale ${PLATFORM} artifacts in dist/"
 else
     mkdir -p "$DIST_DIR"
     info "created dist/"
@@ -142,7 +195,7 @@ fi
 # fnpack drops <appname>.fpk in the directory it runs in; make sure a leftover
 # from an older manual build cannot be mistaken for this run's output.
 rm -f -- "$ROOT/$APPNAME.fpk" 2>/dev/null || true
-ok "dist/ is clean"
+ok "dist/ is clean for $PLATFORM"
 
 # ---------------------------------------------------------------------------
 # 1. Preflight
@@ -163,28 +216,57 @@ FNPACK_VERSION="$("$FN_PACK_BIN" --help 2>&1 | sed -n 's/^Version[[:space:]]*//p
 [ -n "$FNPACK_VERSION" ] || FNPACK_VERSION="unknown"
 ok "fnpack: $FN_PACK_BIN (version $FNPACK_VERSION)"
 
-# --- 1b. payload binaries: exist, executable, and actually run ---
+# --- 1b. payload binaries: exist, executable, right ELF arch, and run if native ---
+resolve_binary() {
+    local name="$1"
+    if [ -f "$ROOT/payload/$PLATFORM/$name" ]; then
+        printf '%s' "$ROOT/payload/$PLATFORM/$name"
+    elif [ -f "$ROOT/app/server/$name" ]; then
+        printf '%s' "$ROOT/app/server/$name"
+    else
+        printf '%s' "$ROOT/payload/$PLATFORM/$name"
+    fi
+}
+
+BIN_V2RAYA="$(resolve_binary v2raya)"
+BIN_CORE="$(resolve_binary v2raya_core)"
+
 check_binary() {
-    local rel="$1" name="$2"
-    local path="$ROOT/$rel"
+    local path="$1" name="$2"
+    local rel="${path#"$ROOT"/}"
     [ -f "$path" ] || die "$rel is missing.
-      It must be vendored into the repository before packaging (contract §2)."
+      Fetch it first with: bash scripts/fetch-payload.sh --platform $PLATFORM"
     [ -x "$path" ] || die "$rel exists but is not executable.
       Fix with: chmod 755 $rel"
-    local out rc=0
-    out="$("$path" --version 2>&1 | head -1)" || rc=$?
-    if [ "$rc" -ne 0 ] || [ -z "$out" ]; then
-        die "$rel did not run successfully ('--version' exit $rc, output: '${out}').
+    local sz got_plat
+    sz=$(stat -c '%s' "$path")
+    [ "$sz" -ge "$BIN_MIN_BYTES" ] || die "$rel is only $sz bytes (< $BIN_MIN_BYTES).
+      It appears truncated; re-fetch with: bash scripts/fetch-payload.sh --platform $PLATFORM --force"
+    got_plat="$(elf_platform "$path")"
+    [ "$got_plat" = "$PLATFORM" ] || die "$rel is built for '$got_plat', not target platform '$PLATFORM'.
+      Fetch the $PLATFORM binaries with: bash scripts/fetch-payload.sh --platform $PLATFORM"
+
+    if [ "$PLATFORM" = "$HOST_PLATFORM" ]; then
+        local out rc=0
+        out="$("$path" --version 2>&1 | head -1)" || rc=$?
+        if [ "$rc" -ne 0 ] || [ -z "$out" ]; then
+            die "$rel did not run successfully ('--version' exit $rc, output: '${out}').
       The binary is corrupt, truncated, or built for another architecture."
+        fi
+        ok "$rel runs ($got_plat): $out"
+    else
+        ok "$rel verified for cross-build (ELF64 $got_plat, $sz bytes)"
     fi
-    case "$out" in
-        *"$name"*) : ;;
-        *) : ;;  # different banner text is fine; non-empty output is what matters
-    esac
-    ok "$rel runs: $out"
+
+    if [ "$name" = "v2raya" ]; then
+        if ! grep -aq 'pingLatency' "$path" || ! grep -aq 'httpLatency' "$path"; then
+            die "$rel does not expose pingLatency/httpLatency API routes expected by app/web."
+        fi
+        ok "$rel exposes pingLatency/httpLatency API routes"
+    fi
 }
-check_binary "app/server/v2raya"      "v2raya"
-check_binary "app/server/v2raya_core" "v2raya_core"
+check_binary "$BIN_V2RAYA" "v2raya"
+check_binary "$BIN_CORE"   "v2raya_core"
 
 # --- 1c. geo assets present and non-trivial (no runtime download) ---
 for a in geoip.dat geosite.dat LoyalsoldierSite.dat; do
@@ -279,9 +361,11 @@ MANIFEST_VERSION="$(manifest_get version)"
 
 [ "$MANIFEST_APPNAME" = "$APPNAME" ] \
     || die "manifest appname is '$MANIFEST_APPNAME' but this pipeline builds '$APPNAME'."
-[ "$MANIFEST_PLATFORM" = "$PLATFORM" ] \
-    || die "manifest platform is '$MANIFEST_PLATFORM' but this pipeline targets '$PLATFORM'."
-ok "manifest: appname=$MANIFEST_APPNAME platform=$MANIFEST_PLATFORM version=$MANIFEST_VERSION"
+case "$MANIFEST_PLATFORM" in
+    x86|arm) : ;;
+    *) die "manifest platform is '$MANIFEST_PLATFORM' (expected 'x86' or 'arm')." ;;
+esac
+ok "manifest: appname=$MANIFEST_APPNAME source_platform=$MANIFEST_PLATFORM target_platform=$PLATFORM version=$MANIFEST_VERSION"
 
 # Contract §3: keys that must NOT be present for a unix-socket-only app.
 for forbidden in service_port install_dep_apps; do
@@ -529,6 +613,14 @@ stage_entry "$ROOT/manifest"
 stage_entry "$ROOT/ICON.PNG"
 stage_entry "$ROOT/ICON_256.PNG"
 
+# Place the target platform's binaries into the staged tree (even if app/server/
+# holds the host platform's binaries for local tests).
+mkdir -p "$PACK_SRC/app/server"
+cp -f --no-preserve=all "$BIN_V2RAYA" "$PACK_SRC/app/server/v2raya" \
+    || die "failed to stage $BIN_V2RAYA"
+cp -f --no-preserve=all "$BIN_CORE" "$PACK_SRC/app/server/v2raya_core" \
+    || die "failed to stage $BIN_CORE"
+
 # Normalise modes: directories 755, files 644, then restore the exec bits the
 # package actually relies on (the source tree is authoritative for those).
 find "$PACK_SRC" -type d -exec chmod 755 {} + 2>/dev/null || true
@@ -539,15 +631,26 @@ done
 for f in "$PACK_SRC"/cmd/*; do
     [ -f "$f" ] && chmod 755 "$f"
 done
-ok "staged a mode-normalised copy in $PACK_SRC"
+ok "staged a mode-normalised copy in $PACK_SRC (binaries: $PLATFORM)"
 
-# Write the fpk revision so the embedded manifest and the artifact name agree.
+# Write the fpk revision and target platform so the embedded manifest,
+# cmd/install_init, and artifact name all agree.
 sed -i "s/^\([[:space:]]*version[[:space:]]*=[[:space:]]*\).*/\1${MANIFEST_VERSION}/" \
     "$PACK_SRC/manifest"
+sed -i "s/^\([[:space:]]*platform[[:space:]]*=[[:space:]]*\).*/\1${PLATFORM}/" \
+    "$PACK_SRC/manifest"
+sed -i "s/^PACKAGE_PLATFORM=\".*\"/PACKAGE_PLATFORM=\"${PLATFORM}\"/" \
+    "$PACK_SRC/cmd/install_init"
+
 staged_ver="$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*//p' "$PACK_SRC/manifest" | head -1 | sed 's/[[:space:]]*$//')"
+staged_plat="$(sed -n 's/^[[:space:]]*platform[[:space:]]*=[[:space:]]*//p' "$PACK_SRC/manifest" | head -1 | sed 's/[[:space:]]*$//')"
 [ "$staged_ver" = "$MANIFEST_VERSION" ] \
     || die "failed to write version=$MANIFEST_VERSION into the staged manifest (got '$staged_ver')"
-ok "staged manifest version=$MANIFEST_VERSION"
+[ "$staged_plat" = "$PLATFORM" ] \
+    || die "failed to write platform=$PLATFORM into the staged manifest (got '$staged_plat')"
+grep -qx "PACKAGE_PLATFORM=\"${PLATFORM}\"" "$PACK_SRC/cmd/install_init" \
+    || die "failed to stamp PACKAGE_PLATFORM=\"$PLATFORM\" into staged cmd/install_init"
+ok "staged manifest version=$MANIFEST_VERSION platform=$PLATFORM, cmd/install_init stamped"
 
 # IMPORTANT: `-d` only tells fnpack where the SOURCE is; it always writes
 # <appname>.fpk into the process working directory (measured: running it from
@@ -626,9 +729,12 @@ if ! sed -n 's/^[[:space:]]*checksum[[:space:]]*=[[:space:]]*//p' "$VERIFY/manif
     die "the packed manifest has no checksum; fnpack did not inject it (contract §1)."
 fi
 packed_ver="$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*//p' "$VERIFY/manifest" | head -1 | sed 's/[[:space:]]*$//')"
+packed_plat="$(sed -n 's/^[[:space:]]*platform[[:space:]]*=[[:space:]]*//p' "$VERIFY/manifest" | head -1 | sed 's/[[:space:]]*$//')"
 [ "$packed_ver" = "$MANIFEST_VERSION" ] \
     || die "packed manifest version is '$packed_ver' but the artifact name claims '$MANIFEST_VERSION'."
-ok "packed manifest version=$packed_ver, checksum injected"
+[ "$packed_plat" = "$PLATFORM" ] \
+    || die "packed manifest platform is '$packed_plat' but the artifact name claims '$PLATFORM'."
+ok "packed manifest version=$packed_ver, platform=$packed_plat, checksum injected"
 
 # app.tgz must really carry the runnable payload.
 tar -tzf "$VERIFY/app.tgz" >/dev/null 2>&1 \
@@ -656,6 +762,17 @@ for b in server/v2raya server/v2raya_core; do
 done
 ok "app.tgz preserves exec bits on both binaries"
 
+# Verify the packed binaries inside app.tgz actually match $PLATFORM.
+mkdir -p "$VERIFY/_bins"
+tar -xzf "$VERIFY/app.tgz" -C "$VERIFY/_bins" server/v2raya server/v2raya_core 2>/dev/null \
+    || die "failed to extract server binaries from app.tgz for ELF verification."
+for b in server/v2raya server/v2raya_core; do
+    got_elf="$(elf_platform "$VERIFY/_bins/$b")"
+    [ "$got_elf" = "$PLATFORM" ] \
+        || die "packed app.tgz $b ELF arch is '$got_elf' (expected '$PLATFORM')."
+done
+ok "app.tgz server binaries verified as ELF64 $PLATFORM"
+
 # cmd/ scripts inside the outer tar must stay executable.
 for name in $REQUIRED_CMD; do
     [ -x "$VERIFY/cmd/$name" ] \
@@ -663,6 +780,19 @@ for name in $REQUIRED_CMD; do
       fnOS runs these directly; the exec bit must be set in the source tree."
 done
 ok "all nine cmd/ scripts inside the .fpk are executable"
+
+# Verify packed cmd/install_init accepts this platform and rejects the other.
+if [ "$PLATFORM" = "x86" ]; then
+    _good_arch="x86_64"; _bad_arch="aarch64"
+else
+    _good_arch="aarch64"; _bad_arch="x86_64"
+fi
+TRIM_SYS_ARCH="$_good_arch" TRIM_SYS_VERSION="1.2.1102" bash "$VERIFY/cmd/install_init" >/dev/null 2>&1 \
+    || die "packed cmd/install_init rejected valid TRIM_SYS_ARCH=$_good_arch for platform=$PLATFORM."
+if TRIM_SYS_ARCH="$_bad_arch" TRIM_SYS_VERSION="1.2.1102" bash "$VERIFY/cmd/install_init" >/dev/null 2>&1; then
+    die "packed cmd/install_init wrongly accepted mismatched TRIM_SYS_ARCH=$_bad_arch for platform=$PLATFORM."
+fi
+ok "packed cmd/install_init gates architecture correctly (accepts $_good_arch, rejects $_bad_arch)"
 
 # ---------------------------------------------------------------------------
 # 8. Publish

@@ -28,7 +28,13 @@ ROOT_DIR="$PWD"
 
 FPK="${1:-}"
 if [ -z "$FPK" ]; then
-    FPK=$(ls -1t "$ROOT_DIR"/dist/*.fpk 2>/dev/null | head -1)
+    case "$(uname -m)" in
+        x86_64|amd64)  _host_plat="x86" ;;
+        aarch64|arm64) _host_plat="arm" ;;
+        *)             _host_plat="x86" ;;
+    esac
+    FPK=$(ls -1t "$ROOT_DIR"/dist/v2raya_*_"${_host_plat}".fpk 2>/dev/null | head -1)
+    [ -z "$FPK" ] && FPK=$(ls -1t "$ROOT_DIR"/dist/*.fpk 2>/dev/null | head -1)
 fi
 if [ -z "$FPK" ] || [ ! -f "$FPK" ]; then
     fail "no .fpk found; run build.sh first"

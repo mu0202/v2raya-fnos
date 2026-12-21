@@ -25,7 +25,7 @@
 `.fpk` 外层是 gzip 压缩的 tar，由 `fnpack` 生成：
 
 ```
-v2raya_<version>_x86.fpk          # gzip tar
+v2raya_<version>_<platform>.fpk   # gzip tar（platform 为 x86 或 arm）
 ├── manifest                      # 应用元数据
 ├── ICON.PNG                      # 64×64
 ├── ICON_256.PNG                  # 256×256
@@ -219,9 +219,9 @@ v2raya \
 ## 8. 构建流水线
 
 ```bash
-bash scripts/fetch-payload.sh   # 下载第三方二进制与规则库
-bash build.sh                   # 产出 dist/*.fpk
-bash tests/run-all.sh           # 验收
+bash scripts/fetch-payload.sh --platform all   # 下载 x86 / arm 二进制与规则库，并构建 app/web
+bash build.sh --platform all                   # 产出 dist/v2raya_<ver>_{x86,arm}.fpk
+bash tests/run-all.sh --platform all           # 验收（本机架构全 7 阶段 + 跨架构包结构校验）
 ```
 
 `fetch-payload.sh` 拉取 v2rayA 发布产物与规则库，并**派生** `LoyalsoldierSite.dat`
