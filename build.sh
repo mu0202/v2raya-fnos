@@ -259,10 +259,10 @@ check_binary() {
     fi
 
     if [ "$name" = "v2raya" ]; then
-        if ! grep -aq 'pingLatency' "$path" || ! grep -aq 'httpLatency' "$path"; then
-            die "$rel does not expose pingLatency/httpLatency API routes expected by app/web."
+        if ! grep -aq 'localStorage\.setItem("outboundName"' "$path"; then
+            die "$rel embedded Web UI is missing outboundName persistence (expected v2rayA >= 2.5.18)."
         fi
-        ok "$rel exposes pingLatency/httpLatency API routes"
+        ok "$rel embeds outboundName persistence (official Web UI)"
     fi
 }
 check_binary "$BIN_V2RAYA" "v2raya"
@@ -279,20 +279,6 @@ for a in geoip.dat geosite.dat LoyalsoldierSite.dat; do
       It is truncated or a placeholder; first start would try to download it."
     ok "app/assets/$a: $sz bytes"
 done
-
-# --- 1c2. patched Web UI present and carries outboundName persistence ---
-[ -f "$ROOT/app/web/index.html" ] || die "app/web/index.html is missing.
-      Run: bash scripts/fetch-payload.sh to build the patched Web UI."
-if ! grep -rq 'localStorage\.getItem("outboundName")' "$ROOT/app/web/static"/index-*.js 2>/dev/null \
-   || ! grep -rq 'localStorage\.setItem("outboundName"' "$ROOT/app/web/static"/index-*.js 2>/dev/null; then
-    die "app/web/static/index-*.js does not contain the outboundName persistence patch.
-      Rebuild with: bash scripts/fetch-payload.sh --force"
-fi
-if grep -rq 'url:"nodeLatency"' "$ROOT/app/web/static"/index-*.js 2>/dev/null; then
-    die "app/web/static/index-*.js calls /api/nodeLatency, which does not exist in the bundled v2raya 2.5.16 binary (40a3c139).
-      Rebuild with: rm -rf app/web && bash scripts/fetch-payload.sh"
-fi
-ok "app/web: patched Web UI present (outboundName persistence + backend route parity verified)"
 
 # --- 1d. icons: exact dimensions and size cap ---
 check_icon() {
@@ -614,7 +600,9 @@ stage_entry "$ROOT/ICON.PNG"
 stage_entry "$ROOT/ICON_256.PNG"
 
 # Place the target platform's binaries into the staged tree (even if app/server/
-# holds the host platform's binaries for local tests).
+# holds the host platform's binaries for local tests). Also drop any stale
+# app/web/ directory so we always ship v2rayA's embedded official Web UI.
+rm -rf "$PACK_SRC/app/web"
 mkdir -p "$PACK_SRC/app/server"
 cp -f --no-preserve=all "$BIN_V2RAYA" "$PACK_SRC/app/server/v2raya" \
     || die "failed to stage $BIN_V2RAYA"
@@ -743,11 +731,11 @@ tar -tzf "$VERIFY/app.tgz" >/dev/null 2>&1 \
 # under `set -o pipefail`: grep exits at the first match, tar takes SIGPIPE and
 # the pipeline reports failure even though the member is present.
 APP_TGZ_ENTRIES="$(tar -tzf "$VERIFY/app.tgz" 2>/dev/null || true)"
-for member in server/v2raya server/v2raya_core assets/geoip.dat assets/geosite.dat assets/LoyalsoldierSite.dat ui/config web/index.html; do
+for member in server/v2raya server/v2raya_core assets/geoip.dat assets/geosite.dat assets/LoyalsoldierSite.dat ui/config; do
     printf '%s\n' "$APP_TGZ_ENTRIES" | grep -qx -- "$member" \
         || die "app.tgz is missing $member."
 done
-ok "app.tgz carries server/{v2raya,v2raya_core}, assets/{geoip,geosite,LoyalsoldierSite}.dat, ui/config, web/index.html"
+ok "app.tgz carries server/{v2raya,v2raya_core}, assets/{geoip,geosite,LoyalsoldierSite}.dat, ui/config"
 
 # Exec bits inside app.tgz (a 644 v2raya binary cannot start after install).
 app_tgz_listing="$(tar -tvzf "$VERIFY/app.tgz" 2>/dev/null)"

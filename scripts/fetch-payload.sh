@@ -1,6 +1,7 @@
 #!/bin/bash
 # Fetch the third-party payload that is .gitignore'd from this repository:
-#   payload/<platform>/v2raya       - v2rayA web/control binary (upstream release)
+#   payload/<platform>/v2raya       - v2rayA web/control binary (upstream release,
+#                                     with embedded official Web UI)
 #   payload/<platform>/v2raya_core  - v2rayA core (xray based)  (upstream release)
 #   app/server/{v2raya,v2raya_core} - host-architecture copy for local tests
 #   app/assets/geoip.dat            - IP rule database          (v2fly release)
@@ -8,11 +9,8 @@
 #   app/assets/LoyalsoldierSite.dat - same wire format as geosite.dat; v2rayA
 #                                     reads it for GFWList mode via
 #                                     `ext:LoyalsoldierSite.dat:gfw`
-#   app/web/                        - patched v2rayA Web UI built from upstream
-#                                     v${V2RAYA_VERSION} + patches/*.patch,
-#                                     served via `v2raya --webdir`
 #
-# These are deliberately NOT committed: they are ~110+ MB of third-party
+# These are deliberately NOT committed: they are ~100+ MB of third-party
 # artifacts that change with every upstream release.
 #
 # Usage:
@@ -20,18 +18,24 @@
 #   bash scripts/fetch-payload.sh --platform arm        # fetch ARM64 binaries + shared assets
 #   bash scripts/fetch-payload.sh --platform x86        # fetch x86_64 binaries + shared assets
 #   bash scripts/fetch-payload.sh --platform all        # fetch both x86_64 and ARM64
-#   bash scripts/fetch-payload.sh --force               # re-download & rebuild everything
+#   bash scripts/fetch-payload.sh --force               # re-download everything
 #
-# Requires: curl, git, python3, node/npm, and network access to github.com.
+# Requires: curl, python3, and network access to github.com.
 
 set -euo pipefail
 
-V2RAYA_VERSION="${V2RAYA_VERSION:-2.5.16}"
-# Official release binaries for v2.5.16 were built at 40a3c139 (PR #2111), one
-# commit before tag v2.5.16 (f2681e26, PR #2130 which added /api/nodeLatency).
-# Pin the GUI source to the exact binary commit so frontend API routes match
-# the bundled backend binary 1:1.
-V2RAYA_GUI_COMMIT="${V2RAYA_GUI_COMMIT:-40a3c139ed146304ed8482054fdcdb9d1d271a9e}"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+manifest_upstream_version() {
+    local v=""
+    if [ -r "$ROOT/manifest" ]; then
+        v="$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*//p' "$ROOT/manifest" | head -n 1 | tr -d '\r' | sed 's/[[:space:]]*$//')"
+        v="${v%%-*}"
+    fi
+    printf '%s' "${v:-2.5.18}"
+}
+
+V2RAYA_VERSION="${V2RAYA_VERSION:-$(manifest_upstream_version)}"
 
 normalize_platform() {
     case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in
@@ -61,8 +65,11 @@ Usage: bash scripts/fetch-payload.sh [--platform x86|arm|all] [--force]
 Options:
   --platform <p>   Target fnOS platform: x86 (x86_64), arm (arm64), or all
                    (default: host architecture, currently ${HOST_PLATFORM})
-  --force          Re-download binaries/assets and rebuild app/web
+  --force          Re-download all binaries and geo assets
   -h, --help       Show this help
+
+Environment:
+  V2RAYA_VERSION   Upstream v2rayA version (default from manifest: ${V2RAYA_VERSION})
 USAGE
 }
 
@@ -90,11 +97,8 @@ else
     PLATFORMS=("$TARGET_PLATFORM")
 fi
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SERVER="$ROOT/app/server"
 ASSETS="$ROOT/app/assets"
-WEB="$ROOT/app/web"
-PATCH_DIR="$ROOT/patches"
 PAYLOAD_ROOT="$ROOT/payload"
 mkdir -p "$SERVER" "$ASSETS" "$PAYLOAD_ROOT"
 
@@ -116,14 +120,19 @@ print({62: "x86", 183: "arm"}.get(machine, f"elf-{machine}"))
 PY
 }
 
-verify_sha256_url() {
-    local sha_url="$1" file="$2" label="$3"
-    local expected actual
-    expected="$(curl -fsSL --retry 2 --retry-delay 2 --connect-timeout 20 "$sha_url" 2>/dev/null | awk '{print tolower($1)}' | head -n 1 || true)"
+fetch_sha256_expected() {
+    local sha_url="$1"
+    curl -fsSL --retry 2 --retry-delay 2 --connect-timeout 20 "$sha_url" 2>/dev/null \
+        | awk '{print tolower($1)}' | head -n 1 || true
+}
+
+verify_sha256_expected() {
+    local expected="$1" file="$2" label="$3"
     if [[ ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
         info "skipping upstream sha256 check for $label (could not fetch valid digest)"
         return 0
     fi
+    local actual
     actual="$(sha256sum "$file" | awk '{print tolower($1)}')"
     if [ "$actual" != "$expected" ]; then
         rm -f "$file"
@@ -134,18 +143,36 @@ verify_sha256_url() {
 
 fetch() {  # fetch <url> <dest> <min-bytes> <label> [expected-platform] [sha-url]
     local url="$1" dest="$2" min="$3" label="$4" expect_plat="${5:-}" sha_url="${6:-}"
+    local expected_sha=""
+    if [ -n "$sha_url" ]; then
+        expected_sha="$(fetch_sha256_expected "$sha_url")"
+    fi
+
     if [ "$FORCE" -eq 0 ] && [ -f "$dest" ] && [ "$(stat -c '%s' "$dest")" -ge "$min" ]; then
-        if [ -z "$expect_plat" ] || [ "$(elf_platform "$dest")" = "$expect_plat" ]; then
+        local arch_ok=1 sha_ok=1
+        if [ -n "$expect_plat" ] && [ "$(elf_platform "$dest")" != "$expect_plat" ]; then
+            arch_ok=0
+            info "$label has wrong ELF architecture ($(elf_platform "$dest") != $expect_plat), re-downloading"
+        fi
+        if [ "$arch_ok" -eq 1 ] && [[ "$expected_sha" =~ ^[0-9a-f]{64}$ ]]; then
+            local cur_sha
+            cur_sha="$(sha256sum "$dest" | awk '{print tolower($1)}')"
+            if [ "$cur_sha" != "$expected_sha" ]; then
+                sha_ok=0
+                info "$label sha256 changed (stale version on disk), re-downloading v${V2RAYA_VERSION}"
+            fi
+        fi
+        if [ "$arch_ok" -eq 1 ] && [ "$sha_ok" -eq 1 ]; then
             ok "$label already present ($(stat -c '%s' "$dest") bytes)"
             return 0
         fi
-        info "$label has wrong ELF architecture ($(elf_platform "$dest") != $expect_plat), re-downloading"
         rm -f "$dest"
     fi
 
     say "downloading $label"
     local tmp="${dest}.part" attempt size
-    # Two failure modes are common on this network:
+    rm -f "$tmp"
+    # Two failure modes are common on restricted networks:
     #   * "HTTP/2 stream was not closed cleanly" — connection dropped mid-body
     #   * transfer stalls and is eventually killed
     # curl's own --retry does not cover the first one, and -C - resumes the second
@@ -160,7 +187,7 @@ fetch() {  # fetch <url> <dest> <min-bytes> <label> [expected-platform] [sha-url
             mv -f "$tmp" "$dest"
             ok "$label ($size bytes)"
             if [ -n "$sha_url" ]; then
-                verify_sha256_url "$sha_url" "$dest" "$label"
+                verify_sha256_expected "$expected_sha" "$dest" "$label"
             fi
             if [ -n "$expect_plat" ]; then
                 local got_plat
@@ -190,19 +217,6 @@ fetch_platform_binaries() {
 
     say "v2rayA $V2RAYA_VERSION for fnOS $plat (upstream linux_${upstream_arch})"
 
-    # Reuse existing app/server/* binaries for the matching platform if payload/<plat> is empty.
-    if [ "$FORCE" -eq 0 ]; then
-        for b in v2raya v2raya_core; do
-            if [ ! -f "$dest_dir/$b" ] && [ -f "$SERVER/$b" ] \
-               && [ "$(stat -c '%s' "$SERVER/$b")" -ge 20000000 ] \
-               && [ "$(elf_platform "$SERVER/$b")" = "$plat" ]; then
-                cp -f "$SERVER/$b" "$dest_dir/$b"
-                chmod 755 "$dest_dir/$b"
-                ok "seeded payload/$plat/$b from existing app/server/$b"
-            fi
-        done
-    fi
-
     local base="https://github.com/v2rayA/v2rayA/releases/download/v${V2RAYA_VERSION}"
     fetch "${base}/v2raya_linux_${upstream_arch}_${V2RAYA_VERSION}" \
           "$dest_dir/v2raya" 20000000 "payload/$plat/v2raya" "$plat" \
@@ -213,11 +227,11 @@ fetch_platform_binaries() {
 
     chmod 755 "$dest_dir/v2raya" "$dest_dir/v2raya_core"
 
-    # Confirm the backend binary exposes pingLatency/httpLatency (matching pinned 40a3c139 GUI).
-    if grep -aq 'pingLatency' "$dest_dir/v2raya" && grep -aq 'httpLatency' "$dest_dir/v2raya"; then
-        ok "payload/$plat/v2raya exposes pingLatency/httpLatency API routes"
+    # Confirm the official embedded Web UI includes upstream PR #2193 (outboundName persistence).
+    if grep -aq 'localStorage\.setItem("outboundName"' "$dest_dir/v2raya"; then
+        ok "payload/$plat/v2raya embeds outboundName persistence (PR #2193)"
     else
-        die "payload/$plat/v2raya does not expose pingLatency/httpLatency routes expected by pinned GUI ($V2RAYA_GUI_COMMIT)"
+        die "payload/$plat/v2raya embedded Web UI is missing outboundName persistence"
     fi
 
     # Keep app/server/ synced with the host platform so local runtime tests work out of the box.
@@ -255,76 +269,6 @@ if [ "$FORCE" -eq 1 ] || [ ! -f "$ASSETS/LoyalsoldierSite.dat" ] \
 else
     ok "assets/LoyalsoldierSite.dat already matches geosite.dat"
 fi
-
-build_web_ui() {
-    if [ "$FORCE" -eq 0 ] && [ -f "$WEB/index.html" ] \
-       && grep -rq 'localStorage\.setItem("outboundName"' "$WEB/static"/index-*.js 2>/dev/null \
-       && ! grep -rq 'url:"nodeLatency"' "$WEB/static"/index-*.js 2>/dev/null; then
-        ok "app/web already present and patched"
-        return 0
-    fi
-
-    local node_bin=""
-    for cand in /var/apps/nodejs_v24/target/bin /var/apps/nodejs_v22/target/bin; do
-        if [ -x "$cand/node" ] && [ -x "$cand/npm" ]; then
-            node_bin="$cand"
-            break
-        fi
-    done
-    if [ -n "$node_bin" ]; then
-        export PATH="$node_bin:$PATH"
-    fi
-    command -v node >/dev/null 2>&1 || die "node is required to build patched app/web"
-    command -v npm  >/dev/null 2>&1 || die "npm is required to build patched app/web"
-    command -v git  >/dev/null 2>&1 || die "git is required to clone v2rayA GUI sources"
-
-    local work src
-    work="$(mktemp -d "${TMPDIR:-/tmp}/v2raya-gui-build.XXXXXXXX")"
-    src="$work/v2rayA"
-    trap 'rm -rf "$work"' RETURN
-
-    say "building patched v2rayA Web UI v${V2RAYA_VERSION} @ ${V2RAYA_GUI_COMMIT:0:8} (node $(node -v))"
-    mkdir -p "$src"
-    git -C "$src" init -q || die "git init failed"
-    git -C "$src" remote add origin https://github.com/v2rayA/v2rayA.git || die "git remote add failed"
-    git -C "$src" fetch -q --depth 1 origin "$V2RAYA_GUI_COMMIT" \
-        || die "cannot fetch v2rayA commit ${V2RAYA_GUI_COMMIT}"
-    git -C "$src" checkout -q FETCH_HEAD || die "cannot checkout ${V2RAYA_GUI_COMMIT}"
-
-    if [ -d "$PATCH_DIR" ]; then
-        local p
-        for p in "$PATCH_DIR"/*.patch; do
-            [ -f "$p" ] || continue
-            info "applying $(basename "$p")"
-            git -C "$src" apply --check "$p" || die "patch failed to apply cleanly: $p"
-            git -C "$src" apply "$p" || die "patch apply failed: $p"
-        done
-    fi
-
-    local npm_args=(--no-audit --no-fund --loglevel=error)
-    [ -n "${NPM_REGISTRY:-}" ] && npm_args+=("--registry=${NPM_REGISTRY}")
-
-    (
-        cd "$src/gui" || exit 1
-        npm install "${npm_args[@]}" || exit 1
-        npm run typecheck || exit 1
-        npm run test -- --testTimeout=20000 || exit 1
-        npm run build || exit 1
-    ) || die "v2rayA Web UI build failed"
-
-    [ -f "$src/web/index.html" ] || die "GUI build produced no web/index.html"
-    rm -rf "$WEB"
-    mkdir -p "$WEB"
-    cp -a "$src/web/." "$WEB/" || die "cannot copy built web UI into app/web"
-    grep -rq 'localStorage\.setItem("outboundName"' "$WEB/static"/index-*.js 2>/dev/null \
-        || die "patched outboundName persistence missing from built bundle"
-    if grep -rq 'url:"nodeLatency"' "$WEB/static"/index-*.js 2>/dev/null; then
-        die "built bundle calls /api/nodeLatency which is absent in official v2raya 2.5.16 binary"
-    fi
-    ok "app/web ($(du -sh "$WEB" | cut -f1))"
-}
-
-build_web_ui
 
 say "verifying fetched binaries"
 for p in "${PLATFORMS[@]}"; do

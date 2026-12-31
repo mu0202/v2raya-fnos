@@ -39,7 +39,7 @@ echo "=============================================================="
 
 section "0. preconditions"
 
-for rel in app/server/v2raya app/server/v2raya_core app/assets/geoip.dat app/web/index.html; do
+for rel in app/server/v2raya app/server/v2raya_core app/assets/geoip.dat; do
     [ -s "$ROOT_DIR/$rel" ] || blocked "payload missing: $rel"
 done
 command -v curl >/dev/null 2>&1 || blocked "curl not available"
@@ -80,12 +80,10 @@ register_dir "$SCRATCH"
 mkdir -p "$SCRATCH/target" "$SCRATCH/var/data" "$SCRATCH/var/logs"
 copy_tree "$ROOT_DIR/app/server" "$SCRATCH/target/server"
 copy_tree "$ROOT_DIR/app/assets" "$SCRATCH/target/assets"
-copy_tree "$ROOT_DIR/app/web"    "$SCRATCH/target/web"
 
 BIN="$SCRATCH/target/server/v2raya"
 CORE="$SCRATCH/target/server/v2raya_core"
 ASSETS="$SCRATCH/target/assets"
-WEBDIR="$SCRATCH/target/web"
 SOCK="$SCRATCH/target/app.sock"
 LOG="$SCRATCH/var/logs/v2raya.log"
 
@@ -101,7 +99,6 @@ info "pre-existing unrelated v2raya pid(s): ${BASELINE_PIDS:-none}"
     --config "$SCRATCH/var/data" \
     --v2ray-bin "$CORE" \
     --v2ray-assetsdir "$ASSETS" \
-    --webdir "$WEBDIR" \
     --log-file "$LOG" \
     --log-max-days 3 \
     --log-level info \
@@ -294,9 +291,9 @@ if [ -n "$gw_bundle_rel" ]; then
     fi
     if grep -q 'localStorage\.getItem("outboundName")' "$gw_bundle_file" \
        && grep -q 'localStorage\.setItem("outboundName"' "$gw_bundle_file"; then
-        pass "gateway delivers patched Web UI (outboundName persistence present)"
+        pass "gateway delivers official Web UI with outboundName persistence"
     else
-        fail "gateway JS bundle missing outboundName persistence patch"
+        fail "gateway JS bundle missing outboundName persistence"
     fi
 else
     fail "gateway /app/v2raya/ HTML missing static/index-*.js reference"

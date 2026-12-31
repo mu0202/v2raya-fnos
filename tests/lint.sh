@@ -194,19 +194,17 @@ PY
             && pass "manifest desktop_applaunchname == v2raya.Application" \
             || fail "manifest desktop_applaunchname must be 'v2raya.Application', got '${MV[desktop_applaunchname]:-}'"
 
-        # Version: contract §3 asks for 2.5.16.<fpk-rev>, but fnpack 1.2.4
-        # REJECTS a four-part version ("Invalid version ... Expected format:
-        # x.y.z[-r]", verified by probing it). The revision therefore uses
-        # fnpack's separator: 2.5.16-<rev>. Both spellings keep the contract's
-        # intent (upstream 2.5.16 + integer fpk revision); anything else is a
-        # real error.
+        # Version: fnpack accepts x.y.z or x.y.z-<rev> (and build.sh auto-normalises
+        # x.y.z.<rev> to x.y.z-<rev>).
         case "${MV[version]:-}" in
-            2.5.16-[0-9]*)
-                pass "manifest version follows 2.5.16-<rev> (fnpack grammar): ${MV[version]}" ;;
-            2.5.16.[0-9]*)
-                pass "manifest version follows 2.5.16.<rev>: ${MV[version]} (build.sh will normalise it to 2.5.16-<rev> for fnpack)" ;;
+            [0-9]*.[0-9]*.[0-9]*-[0-9]*)
+                pass "manifest version follows x.y.z-<rev> (fnpack grammar): ${MV[version]}" ;;
+            [0-9]*.[0-9]*.[0-9]*.[0-9]*)
+                pass "manifest version follows x.y.z.<rev>: ${MV[version]} (build.sh will normalise it to x.y.z-<rev> for fnpack)" ;;
+            [0-9]*.[0-9]*.[0-9]*)
+                pass "manifest version follows x.y.z (fnpack grammar): ${MV[version]}" ;;
             *)
-                fail "manifest version must be 2.5.16-<rev> or 2.5.16.<rev>, got '${MV[version]:-}'" ;;
+                fail "manifest version must be x.y.z, x.y.z-<rev>, or x.y.z.<rev>, got '${MV[version]:-}'" ;;
         esac
     fi
 fi
@@ -423,26 +421,12 @@ for rel in app/assets/geoip.dat app/assets/geosite.dat app/assets/LoyalsoldierSi
         blocked "$rel not present yet"
     fi
 done
-if [ -f "$ROOT_DIR/patches/v2raya-persist-outbound-group.patch" ]; then
-    pass "patches/v2raya-persist-outbound-group.patch present"
-else
-    fail "patches/v2raya-persist-outbound-group.patch missing"
-fi
-if [ -f "$ROOT_DIR/app/web/index.html" ]; then
-    pass "app/web/index.html present"
-    if grep -rq 'localStorage\.getItem("outboundName")' "$ROOT_DIR/app/web/static"/index-*.js 2>/dev/null \
-       && grep -rq 'localStorage\.setItem("outboundName"' "$ROOT_DIR/app/web/static"/index-*.js 2>/dev/null; then
-        pass "app/web bundle carries outboundName persistence patch"
+if [ -f "$ROOT_DIR/app/server/v2raya" ]; then
+    if grep -aq 'localStorage\.setItem("outboundName"' "$ROOT_DIR/app/server/v2raya" 2>/dev/null; then
+        pass "app/server/v2raya embeds outboundName persistence (official Web UI)"
     else
-        fail "app/web bundle missing outboundName persistence patch"
+        fail "app/server/v2raya embedded Web UI missing outboundName persistence"
     fi
-    if grep -rq 'url:"nodeLatency"' "$ROOT_DIR/app/web/static"/index-*.js 2>/dev/null; then
-        fail "app/web bundle calls /api/nodeLatency (absent in bundled 2.5.16 binary)"
-    else
-        pass "app/web bundle matches backend latency API (no stale /api/nodeLatency)"
-    fi
-else
-    blocked "app/web/index.html not present yet (run scripts/fetch-payload.sh)"
 fi
 
 finish "lint"

@@ -45,7 +45,7 @@ if ! require_impl; then
     exit $?
 fi
 
-for rel in app/server/v2raya app/server/v2raya_core app/assets/geoip.dat app/assets/geosite.dat app/web/index.html; do
+for rel in app/server/v2raya app/server/v2raya_core app/assets/geoip.dat app/assets/geosite.dat; do
     if [ ! -s "$ROOT_DIR/$rel" ]; then
         blocked "payload missing: $rel"
     fi
@@ -281,7 +281,8 @@ else
     fail "GET /app/v2raya/ -> HTTP $ui_code (expected 200)"
 fi
 
-# Verify --webdir actually serves the patched bundle (not the unpatched embedded UI).
+# Verify the served embedded UI carries outboundName persistence and its latency
+# endpoints match the running backend binary (no 404 route drift).
 # Write to a file instead of piping into `grep -q` (pipefail + SIGPIPE on 1.3 MB JS).
 ui_html="$(curl -s -m 10 --unix-socket "$SOCK" http://localhost/app/v2raya/ 2>/dev/null)"
 bundle_rel="$(printf '%s' "$ui_html" | grep -oE 'static/index-[^"'"'"']+\.js' | head -1)"
@@ -291,24 +292,27 @@ if [ -n "$bundle_rel" ]; then
     if [ "$bundle_code" = "200" ] \
        && grep -q 'localStorage\.getItem("outboundName")' "$bundle_file" \
        && grep -q 'localStorage\.setItem("outboundName"' "$bundle_file"; then
-        pass "served UI bundle (/app/v2raya/${bundle_rel}) carries outboundName persistence patch"
+        pass "served UI bundle (/app/v2raya/${bundle_rel}) carries outboundName persistence"
     else
-        fail "served UI bundle (/app/v2raya/${bundle_rel}, HTTP $bundle_code) is missing outboundName persistence patch (embedded UI leaked?)"
+        fail "served UI bundle (/app/v2raya/${bundle_rel}, HTTP $bundle_code) is missing outboundName persistence"
     fi
-    # Guard against frontend/backend API drift (e.g. GUI calling /api/nodeLatency on a 40a3c139 binary).
-    if grep -q 'url:"nodeLatency"' "$bundle_file"; then
-        fail "served UI bundle calls /api/nodeLatency, which 404s on the bundled v2raya 2.5.16 binary"
+    # Dynamically verify every latency endpoint referenced by the served UI exists on the backend.
+    _latency_eps=()
+    grep -q 'url:"nodeLatency"' "$bundle_file" && _latency_eps+=(nodeLatency)
+    grep -q 'url:"pingLatency"' "$bundle_file" && _latency_eps+=(pingLatency)
+    grep -q 'url:"httpLatency"' "$bundle_file" && _latency_eps+=(httpLatency)
+    if [ "${#_latency_eps[@]}" -eq 0 ]; then
+        fail "could not detect any latency API endpoint in served UI bundle"
     else
-        pass "served UI bundle matches backend latency API (no stale /api/nodeLatency call)"
+        for _ep in "${_latency_eps[@]}"; do
+            _ep_code="$(http_code_unix "$SOCK" "/app/v2raya/api/${_ep}")"
+            if [ "$_ep_code" = "404" ] || [ "$_ep_code" = "000" ]; then
+                fail "GET /app/v2raya/api/${_ep} returned HTTP $_ep_code (frontend/backend route mismatch)"
+            else
+                pass "GET /app/v2raya/api/${_ep} route exists (HTTP $_ep_code)"
+            fi
+        done
     fi
-    for _ep in pingLatency httpLatency; do
-        _ep_code="$(http_code_unix "$SOCK" "/app/v2raya/api/${_ep}")"
-        if [ "$_ep_code" = "404" ] || [ "$_ep_code" = "000" ]; then
-            fail "GET /app/v2raya/api/${_ep} returned HTTP $_ep_code (route missing)"
-        else
-            pass "GET /app/v2raya/api/${_ep} route exists (HTTP $_ep_code)"
-        fi
-    done
 else
     fail "could not locate static/index-*.js reference in /app/v2raya/ HTML"
 fi

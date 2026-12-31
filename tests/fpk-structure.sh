@@ -134,18 +134,17 @@ APPWORK="$WORK/_app"
 mkdir -p "$APPWORK"
 tar -xzf "$APP_TGZ" -C "$APPWORK" 2>/dev/null
 
-for member in server/v2raya server/v2raya_core assets/geoip.dat assets/geosite.dat assets/LoyalsoldierSite.dat ui/config web/index.html; do
+for member in server/v2raya server/v2raya_core assets/geoip.dat assets/geosite.dat assets/LoyalsoldierSite.dat ui/config; do
     if [ -f "$APPWORK/$member" ]; then
         pass "app.tgz contains $member ($(human_size "$(stat -c '%s' "$APPWORK/$member")"))"
     else
         fail "app.tgz is missing $member"
     fi
 done
-if grep -rq 'localStorage\.getItem("outboundName")' "$APPWORK/web/static"/index-*.js 2>/dev/null \
-   && grep -rq 'localStorage\.setItem("outboundName"' "$APPWORK/web/static"/index-*.js 2>/dev/null; then
-    pass "app.tgz web bundle carries outboundName persistence patch"
+if grep -aq 'localStorage\.setItem("outboundName"' "$APPWORK/server/v2raya" 2>/dev/null; then
+    pass "app.tgz server/v2raya embeds outboundName persistence (official Web UI)"
 else
-    fail "app.tgz web bundle missing outboundName persistence patch"
+    fail "app.tgz server/v2raya embedded Web UI missing outboundName persistence"
 fi
 
 # Executable bits must survive packing, otherwise the app cannot start after
@@ -236,10 +235,10 @@ else
                 *)   fail "packed server/v2raya --version printed '$v'" ;;
             esac
         else
-            if grep -aq 'pingLatency' "$APPWORK/server/v2raya" && grep -aq 'httpLatency' "$APPWORK/server/v2raya"; then
-                pass "packed cross-arch ($platform) server/v2raya exposes pingLatency/httpLatency routes"
+            if grep -aq 'localStorage\.setItem("outboundName"' "$APPWORK/server/v2raya"; then
+                pass "packed cross-arch ($platform) server/v2raya embeds official Web UI with outboundName persistence"
             else
-                fail "packed cross-arch ($platform) server/v2raya missing expected latency routes"
+                fail "packed cross-arch ($platform) server/v2raya missing outboundName persistence"
             fi
         fi
     fi

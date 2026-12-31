@@ -73,8 +73,8 @@ fi
 
 ver="$("$CORE" version 2>&1 | head -1)"
 case "$ver" in
-    *2.5.16*) pass "core reports $ver" ;;
-    *)        fail "unexpected core version: $ver" ;;
+    *V2RAYA_CORE\ 2.*|*2.5.*) pass "core reports $ver" ;;
+    *)                        fail "unexpected core version: $ver" ;;
 esac
 
 for f in geoip.dat geosite.dat LoyalsoldierSite.dat; do
